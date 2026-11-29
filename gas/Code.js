@@ -58,8 +58,8 @@ var CONFIG_DEFAULTS = [
   ['playlist_url', 'https://www.youtube.com/playlist?list=PLWHIHuOG5gKydLHOJjB8cJzRQpHpJmPuq', '교육 영상 재생목록(안내용). 개별 영상은 videos 탭에서 관리'],
   ['pass_ratio', 0.9, '이수 기준 커버리지 비율 (0~1)'],
   ['heartbeat_sec', 30, '하트비트 주기(초). 부하가 크면 60으로 상향'],
-  ['id_pattern_staff', '^[0-9A-Za-z]{4,12}$', '교원·교직원 교번(직번) 형식 정규식'],
-  ['id_pattern_student', '^[0-9]{8,10}$', '학생 학번 형식 정규식'],
+  ['id_pattern_staff', '', '교원·교직원 교번(직번) 형식 정규식. 비우면 형식 검사 없음(기본). 예: ^[0-9]{6,8}$'],
+  ['id_pattern_student', '', '학생 학번 형식 정규식. 비우면 형식 검사 없음(기본). 예: ^[0-9]{8,10}$'],
   ['lookup_limit_per_min', 5, '교번·학번당 분당 이수 조회 허용 횟수'],
   ['event_token', '', '프론트엔드 요청 검증 토큰 (setup 시 자동 생성, 외부 공개 금지)'],
   ['frontend_version', '', '배포된 프론트엔드 버전(기록용)'],
@@ -145,9 +145,13 @@ function register_(p, cfg) {
   if (MEMBER_TYPES.indexOf(memberType) < 0) throw appError_('INVALID_INPUT', '구분을 선택해 주세요.', 'member_type');
   if (!name) throw appError_('INVALID_INPUT', '성명을 입력해 주세요.', 'name');
   if (!affiliation) throw appError_('INVALID_INPUT', '소속을 입력해 주세요.', 'affiliation');
-  var pattern = memberType === '학생' ? cfg.id_pattern_student : cfg.id_pattern_staff;
-  if (!memberNo || (pattern && !new RegExp(pattern).test(memberNo))) {
-    throw appError_('INVALID_INPUT', (memberType === '학생' ? '학번' : '교번(직번)') + ' 형식이 올바르지 않습니다.', 'member_no');
+  // 교번·학번 형식은 기본 미지정(config 의 id_pattern_* 이 비어 있으면 검사하지 않음)
+  var pattern = String((memberType === '학생' ? cfg.id_pattern_student : cfg.id_pattern_staff) || '').trim();
+  if (!memberNo) throw appError_('INVALID_INPUT', (memberType === '학생' ? '학번' : '교번(직번)') + '을(를) 입력해 주세요.', 'member_no');
+  if (pattern) {
+    var okFormat = true;
+    try { okFormat = new RegExp(pattern).test(memberNo); } catch (e) { okFormat = true; /* 잘못된 정규식은 무시 */ }
+    if (!okFormat) throw appError_('INVALID_INPUT', (memberType === '학생' ? '학번' : '교번(직번)') + ' 형식이 올바르지 않습니다.', 'member_no');
   }
   if (phone && !/^[0-9+\- ]{8,20}$/.test(phone)) throw appError_('INVALID_INPUT', '연락처 형식이 올바르지 않습니다.', 'phone');
   if (p.consent !== true) throw appError_('INVALID_INPUT', '개인정보 수집·이용에 동의해야 교육을 진행할 수 있습니다.', 'consent');
