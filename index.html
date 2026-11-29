@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1f3a6e">
-  <meta name="description" content="교육과정 박람회 GNU 생성형 AI 윤리 가이드라인 교육 — 8대 핵심원칙 단편 영상 1편 시청으로 이수하는 모바일 교육">
+  <meta name="theme-color" content="#13315c">
+  <meta name="description" content="GNU 생성형 AI 윤리 가이드라인 교육 — 8대 핵심원칙 단편 영상 1편 시청으로 이수하는 온라인 교육">
   <title>GNU 생성형 AI 윤리교육</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -63,7 +64,7 @@
     <!-- 1. 랜딩 -->
     <section class="view" id="view-landing" hidden>
       <div class="hero">
-        <p class="eyebrow">교육과정 박람회 · 필수 윤리교육</p>
+        <p class="eyebrow">GNU AI 윤리 가이드라인 · 생성형 AI 윤리교육</p>
         <h1>GNU 생성형 AI<br>윤리 가이드라인 교육</h1>
         <p class="lead">8대 핵심원칙 영상 중 <b>관심 있는 1편</b>을 골라 끝까지 시청하면 이수가 완료됩니다. 별도의 시험이나 과제는 없습니다.</p>
       </div>
@@ -73,6 +74,8 @@
         <li><span class="fact-k">이수 조건</span><span class="fact-v" id="fact-pass">선택한 영상 90% 이상 시청</span></li>
         <li><span class="fact-k">준비물</span><span class="fact-v">교번(직번) 또는 학번</span></li>
       </ul>
+
+      <p class="gift js-raffle"><span class="gift-ic" aria-hidden="true">🎁</span><span><b>8편 모두 시청</b>하시면 추첨을 통해 소정의 선물을 드립니다<small>추첨 기간·인원·선물·당첨 안내 방법은 차후 안내합니다.</small></span></p>
 
       <div class="card notice">
         <p><b>시청 시간은 실제 재생된 시간만 인정됩니다.</b> 앞으로 건너뛴 구간, 일시정지 시간, 다른 앱·탭으로 이동한 시간은 포함되지 않습니다. 이어폰을 사용하거나 소리를 줄여 시청해 주세요.</p>
@@ -92,14 +95,14 @@
 
     <!-- 1-1. 영상 선택 -->
     <section class="view" id="view-select" hidden>
-      <h1 class="h2">시청할 영상 선택</h1>
-      <p class="muted">8대 핵심원칙 중 <b>1편</b>을 선택해 주세요. 선택한 영상을 90% 이상 시청하면 이수됩니다.</p>
+      <h1 class="h2" id="select-title">시청할 영상 선택</h1>
+      <p class="muted" id="select-desc">8대 핵심원칙 중 <b>1편</b>을 선택해 주세요. 선택한 영상을 끝까지 시청하면 이수됩니다.</p>
       <form id="form-select" novalidate>
         <div class="video-list" id="video-list" role="radiogroup" aria-label="교육 영상 목록"></div>
         <p class="err" data-err="video_id"></p>
         <div class="actions">
           <button type="submit" class="btn btn-primary btn-lg" id="btn-select">다음: 참가자 정보</button>
-          <button type="button" class="btn btn-ghost" data-go="landing">이전</button>
+          <button type="button" class="btn btn-ghost" data-go="landing" id="btn-select-back">이전</button>
         </div>
       </form>
     </section>
@@ -142,6 +145,7 @@
         <div class="field">
           <label for="f-phone">연락처 <span class="opt">선택</span></label>
           <input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="010-0000-0000">
+          <p class="hint js-raffle">8편 완주 경품 추첨에 참여하시려면 당첨 안내를 위해 입력해 주세요.</p>
           <p class="err" data-err="phone"></p>
         </div>
 
@@ -160,6 +164,22 @@
             <span>개인정보 수집·이용에 동의합니다. <span class="req">필수</span></span>
           </label>
           <p class="err" data-err="consent"></p>
+        </div>
+
+        <div class="consent consent-raffle js-raffle">
+          <details>
+            <summary>(선택) 8편 완주 경품 추첨을 위한 개인정보 이용 안내</summary>
+            <table class="consent-table">
+              <tr><th scope="row">이용 항목</th><td>구분, 성명, 소속, 교번·학번, 연락처, 영상별 시청 완료 기록</td></tr>
+              <tr><th scope="row">이용 목적</th><td>8편을 모두 시청한 참가자 대상 경품 추첨 및 당첨 안내</td></tr>
+              <tr><th scope="row">보관 기간</th><td>추첨 및 경품 지급 완료 후 파기 (늦어도 교육 종료 후 1년)</td></tr>
+              <tr><th scope="row">동의 거부</th><td>동의하지 않아도 교육 이수에는 영향이 없으며, 추첨 대상에서만 제외됩니다.</td></tr>
+            </table>
+          </details>
+          <label class="check">
+            <input type="checkbox" name="raffle_consent" id="f-raffle">
+            <span>8편 완주 경품 추첨을 위한 개인정보 이용에 동의합니다. <span class="opt">선택</span></span>
+          </label>
         </div>
 
         <div class="actions">
@@ -211,11 +231,11 @@
       <h1 class="h2">영상을 재생할 수 없습니다</h1>
       <ul class="steps">
         <li><b>카카오톡·인스타그램 등 앱에서 열었다면</b> 기본 브라우저(Chrome, Safari, 삼성 인터넷)로 다시 열어 주세요.</li>
-        <li><b>네트워크가 불안정하다면</b> 행사장 와이파이 또는 LTE/5G로 전환한 뒤 다시 시도해 주세요.</li>
-        <li><b>그래도 재생되지 않으면</b> 부스 스태프에게 문의해 주세요.</li>
+        <li><b>네트워크가 불안정하다면</b> 와이파이 또는 LTE/5G로 전환한 뒤 다시 시도해 주세요.</li>
+        <li><b>그래도 재생되지 않으면</b> <span class="js-contact">AI융합원 담당자 임점섭 (240907@gnu.ac.kr, 055-772-4452)</span>에게 문의해 주세요.</li>
       </ul>
       <div class="card notice">
-        <p>아래 YouTube 링크로 시청하면 시청 시간이 자동으로 기록되지 않습니다. 시청 후 <b>부스 스태프에게 수기 확인</b>을 받아야 이수로 처리됩니다.</p>
+        <p>아래 YouTube 링크로 시청하면 시청 시간이 자동으로 기록되지 않습니다. 시청 후 <b>담당자에게 수기 확인</b>을 받아야 이수로 처리되며, 8편 완주 추첨에는 포함되지 않습니다.</p>
       </div>
       <div class="actions">
         <button type="button" class="btn btn-primary btn-lg" data-action="reload">다시 시도</button>
@@ -235,10 +255,20 @@
           <div><dt>성명</dt><dd id="done-name">-</dd></div>
           <div><dt>구분·소속</dt><dd id="done-aff">-</dd></div>
         </dl>
-        <p class="done-msg" id="done-msg">이 화면을 캡처해 보관하고, 필요하면 부스 스태프에게 보여 주세요.</p>
+        <p class="done-msg" id="done-msg">이 화면을 캡처해 보관해 주세요. 이수 여부는 언제든 조회할 수 있습니다.</p>
+      </div>
+      <div class="raffle-card" id="raffle-card" hidden>
+        <div class="raffle-head"><b>🎁 8편 완주 도전</b><span id="raffle-count">0 / 8편</span></div>
+        <div class="bar" id="raffle-bar" role="progressbar" aria-label="8편 완주 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="raffle-fill"></div></div>
+        <ol class="raffle-dots" id="raffle-dots" aria-label="원칙별 시청 여부"></ol>
+        <p class="raffle-msg" id="raffle-msg"></p>
+        <div class="actions">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-more">다음 영상 시청하기</button>
+          <button type="button" class="btn btn-ghost" id="btn-raffle-consent" hidden>추첨 참여 동의하기</button>
+        </div>
       </div>
       <h2 class="h3">함께 기억해 주세요: 8대 핵심원칙</h2>
-      <p class="muted small">나머지 원칙 영상은 <a id="link-playlist" href="https://www.youtube.com/playlist?list=PLWHIHuOG5gKydLHOJjB8cJzRQpHpJmPuq" target="_blank" rel="noopener">YouTube 재생목록</a>에서 자유롭게 시청할 수 있습니다.</p>
+      <p class="muted small">8편 완주는 이 페이지에서 시청한 기록만 인정됩니다. <a id="link-playlist" href="https://www.youtube.com/playlist?list=PLWHIHuOG5gKydLHOJjB8cJzRQpHpJmPuq" target="_blank" rel="noopener">YouTube 재생목록</a>에서 본 영상은 기록되지 않습니다.</p>
       <ol class="principles cards" id="principles-done"></ol>
       <div class="actions">
         <a class="btn btn-ghost" href="#lookup">이수 여부 조회</a>
@@ -297,6 +327,7 @@
 
   <footer class="foot">
     <p>경상국립대학교 글로컬대학30 · AI융합원</p>
+    <p>문의: <span class="js-contact">AI융합원 담당자 임점섭 (240907@gnu.ac.kr, 055-772-4452)</span></p>
   </footer>
 
   <script src="assets/config.js"></script>

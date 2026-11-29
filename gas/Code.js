@@ -23,13 +23,18 @@
  *  - 세션 행 번호는 CacheService에 보관해 매 하트비트의 전체 검색을 생략한다.
  */
 
-var GAS_VERSION = '1.2.0';
+var GAS_VERSION = '1.3.0';
 
 var SHEETS = {
   config: ['key', 'value', 'description'],
   videos: ['video_no', 'video_id', 'title', 'principle_no', 'duration_sec', 'enabled'],
+  // raffle_consent_at: (선택) 8편 완주 경품 추첨·당첨 안내용 개인정보 이용 동의 시각. 1.3.0 에서 맨 뒤에 추가
   participants: ['participant_id', 'member_type', 'name', 'affiliation', 'member_no', 'phone',
-    'consent_at', 'first_seen_at', 'user_agent'],
+    'consent_at', 'first_seen_at', 'user_agent', 'raffle_consent_at'],
+  // 영상별 시청 완료 기록(참가자·영상당 1행). 첫 이수 영상과 이수 후 추가로 본 영상을 모두 남긴다.
+  video_watches: ['participant_id', 'video_id', 'video_title', 'session_id', 'completed_at', 'coverage_ratio', 'decision'],
+  // 8편을 모두 시청하고 추첨에 동의한 참가자(추첨 대상). 추첨·당첨 안내에만 사용한다.
+  raffle: ['participant_id', 'member_type', 'name', 'affiliation', 'member_no', 'phone', 'videos_watched', 'achieved_at', 'raffle_consent_at'],
   sessions: ['session_id', 'participant_id', 'video_id', 'video_duration_sec', 'started_at', 'origin_started_at', 'last_heartbeat_at',
     'watched_sec', 'coverage_ratio', 'covered_ranges', 'last_position_sec', 'last_seq',
     'hb_count', 'hb_short_count', 'last_hb_client_at', 'status', 'flag', 'user_agent'],
@@ -42,8 +47,10 @@ var SHEETS = {
 
 var CONFIG_DEFAULTS = [
   ['event_code', 'FAIR26', '이수번호 접두어 (예: FAIR26-20261112-0001)'],
-  ['event_name', '교육과정 박람회 GNU 생성형 AI 윤리교육', '화면에 표시되는 교육명'],
+  ['event_name', 'GNU 생성형 AI 윤리교육', '화면에 표시되는 교육명'],
   ['organizer', '경상국립대학교 AI융합원', '주관 부서'],
+  ['contact', 'AI융합원 담당자 임점섭 (240907@gnu.ac.kr, 055-772-4452)', '화면에 표시되는 문의처'],
+  ['raffle_enabled', 'TRUE', 'TRUE 이면 8편을 모두 시청하고 추첨에 동의한 참가자를 raffle 탭에 기록'],
   ['period_check', 'FALSE', 'TRUE 이면 event_start~event_end 밖의 신규 등록을 차단'],
   ['event_start', '2026-11-01 00:00', '교육 시작 일시 (YYYY-MM-DD HH:mm)'],
   ['event_end', '2026-11-30 23:59', '교육 종료 일시 (YYYY-MM-DD HH:mm)'],
@@ -149,6 +156,8 @@ function register_(p, cfg) {
   if (!video) throw appError_('INVALID_INPUT', '시청할 영상을 선택해 주세요.', 'video_id');
 
   var ua = clean_(p.user_agent || '', 300);
+  var raffleConsent = p.raffle_consent === true;
+  var extra = p.extra === true; // 이수 후 나머지 영상 추가 시청
 
   var startLog = null;
   var result = withLock_(function () {
@@ -161,6 +170,12 @@ function register_(p, cfg) {
         throw appError_('NAME_MISMATCH', '이미 등록된 ' + (memberType === '학생' ? '학번' : '교번') +
           '입니다. 처음 등록한 성명과 같은지 확인해 주세요.', 'name');
       }
+      if (raffleConsent && !participant.raffle_consent_at) {
+        participant.raffle_consent_at = now;
+        if (phone && !participant.phone) participant.phone = phone;
+        writeRow_('participants', pRow, participant);
+        raffleCheck_(participant, cfg, now);
+      }
     } else {
       participant = {
         participant_id: 'P-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
@@ -171,14 +186,22 @@ function register_(p, cfg) {
         phone: phone,
         consent_at: now,
         first_seen_at: now,
-        user_agent: ua
+        user_agent: ua,
+        raffle_consent_at: raffleConsent ? now : ''
       };
       appendRows_('participants', [participant]);
     }
 
+    var watched = watchedVideos_(participant.participant_id);
     var completion = findCompletion_(participant.participant_id);
-    if (completion) {
-      return { ok: true, already_completed: true, participant: participantView_(participant), completion: completionView_(completion) };
+    if (completion && !extra) {
+      return {
+        ok: true, already_completed: true, participant: participantView_(participant), completion: completionView_(completion),
+        watched_videos: watched, raffle_consent: !!participant.raffle_consent_at
+      };
+    }
+    if (completion && watched.indexOf(video.video_id) >= 0) {
+      throw appError_('ALREADY_WATCHED', '이미 시청을 마친 영상입니다. 다른 영상을 선택해 주세요.', 'video_id');
     }
 
     // 같은 영상의 기존 세션(다른 기기·탭)에서 진행 상태를 이어받고, 활성 세션은 모두 대체 처리
@@ -217,7 +240,7 @@ function register_(p, cfg) {
       hb_short_count: prev ? num_(prev.hb_short_count) : 0,
       last_hb_client_at: '',
       status: 'active',
-      flag: '',
+      flag: completion ? '추가 시청' : '',
       user_agent: ua
     };
     var sRow = appendRows_('sessions', [session]);
@@ -236,6 +259,9 @@ function register_(p, cfg) {
       session_id: session.session_id,
       video: videoView_(video),
       previous_video: otherVideo ? { video_id: String(otherVideo.video_id), watched_sec: num_(otherVideo.watched_sec) } : null,
+      extra: !!completion,
+      watched_videos: watched,
+      raffle_consent: !!participant.raffle_consent_at,
       progress: {
         watched_sec: num_(session.watched_sec),
         covered_ranges: parseRanges_(session.covered_ranges),
@@ -278,7 +304,10 @@ function complete_(p, cfg) {
     var s = found.s;
 
     var existing = findCompletion_(s.participant_id);
-    if (existing) return { ok: true, result: existing.decision === '이수' ? 'passed' : 'held', completion: completionView_(existing) };
+    var extraSession = String(s.flag || '').indexOf('추가 시청') === 0;
+    if (existing && (!extraSession || s.status === 'completed')) {
+      return { ok: true, result: existing.decision === '이수' ? 'passed' : 'held', completion: completionView_(existing) };
+    }
     if (s.status === 'superseded') {
       throw appError_('SUPERSEDED', '다른 기기 또는 창에서 같은 교번·학번으로 교육이 진행 중입니다.');
     }
@@ -308,6 +337,23 @@ function complete_(p, cfg) {
     }
 
     var now = now_();
+    var participant = readRow_('participants', findRows_('participants', 'participant_id', s.participant_id)[0]);
+    var video = findVideo_(String(s.video_id || ''), true) || {};
+
+    // 이수 후 추가 시청: 이수번호는 그대로 두고 영상별 시청 완료만 기록한다
+    if (existing) {
+      recordWatch_(s, video, ratio, now, '이수');
+      s.status = 'completed';
+      s.flag = '추가 시청 완료';
+      writeRow_('sessions', row, s);
+      var info = raffleCheck_(participant, cfg, now);
+      return {
+        ok: true, result: 'extra_passed', completion: completionView_(existing), video_title: String(video.title || ''),
+        watched_videos: info.watched, total_videos: info.total, raffle_eligible: info.eligible,
+        raffle_consent: !!participant.raffle_consent_at
+      };
+    }
+
     var origin = toDate_(s.origin_started_at) || toDate_(s.started_at) || now;
     var elapsed = Math.max(0, (now.getTime() - origin.getTime()) / 1000);
     var hbSec = num_(cfg.heartbeat_sec) || 30;
@@ -320,8 +366,6 @@ function complete_(p, cfg) {
     }
     if (elapsed < duration * passRatio * 0.9) flags.push('세션 소요 시간이 비정상적으로 짧음');
 
-    var participant = readRow_('participants', findRows_('participants', 'participant_id', s.participant_id)[0]);
-    var video = findVideo_(String(s.video_id || ''), true) || {};
     var decision = flags.length ? '보류' : '이수';
     var completion = {
       completion_no: nextCompletionNo_(cfg, now),
@@ -345,8 +389,14 @@ function complete_(p, cfg) {
     s.status = 'completed';
     s.flag = flags.length ? '검토 필요: ' + flags.join('; ') : '정상';
     writeRow_('sessions', row, s);
+    recordWatch_(s, video, ratio, now, decision);
+    var first = raffleCheck_(participant, cfg, now);
 
-    return { ok: true, result: decision === '이수' ? 'passed' : 'held', completion: completionView_(completion) };
+    return {
+      ok: true, result: decision === '이수' ? 'passed' : 'held', completion: completionView_(completion),
+      watched_videos: first.watched, total_videos: first.total, raffle_eligible: first.eligible,
+      raffle_consent: !!participant.raffle_consent_at
+    };
   });
   appendLogs_(logs);
   return result;
@@ -371,7 +421,12 @@ function lookup_(p, cfg) {
   if (normName_(participant.name) !== normName_(name)) return { ok: true, found: false };
 
   var completion = findCompletion_(participant.participant_id);
-  if (completion) return { ok: true, found: true, completed: true, completion: completionView_(completion) };
+  if (completion) {
+    return {
+      ok: true, found: true, completed: true, completion: completionView_(completion),
+      watched_videos: watchedVideos_(participant.participant_id), total_videos: getVideos_(false).length
+    };
+  }
 
   var best = 0;
   findRows_('sessions', 'participant_id', participant.participant_id).forEach(function (r) {
@@ -609,6 +664,8 @@ function publicConfig_(cfg) {
     event_code: String(cfg.event_code || ''),
     event_name: String(cfg.event_name || ''),
     organizer: String(cfg.organizer || ''),
+    contact: String(cfg.contact || ''),
+    raffle_enabled: String(cfg.raffle_enabled).toUpperCase() !== 'FALSE',
     event_start: period.start ? period.start.toISOString() : '',
     event_end: period.end ? period.end.toISOString() : '',
     period_status: period.status,
@@ -756,6 +813,58 @@ function appendLogs_(logs) {
 function findCompletion_(participantId) {
   var row = findRows_('completions', 'participant_id', participantId)[0];
   return row ? readRow_('completions', row) : null;
+}
+
+/** 참가자가 시청을 마친 영상 ID 목록(중복 제거) */
+function watchedVideos_(participantId) {
+  var seen = {};
+  var out = [];
+  findRows_('video_watches', 'participant_id', participantId).forEach(function (r) {
+    var id = String(readRow_('video_watches', r).video_id || '');
+    if (id && !seen[id]) { seen[id] = true; out.push(id); }
+  });
+  return out;
+}
+
+/** 영상별 시청 완료를 기록한다(참가자·영상당 1행). withLock_ 안에서 호출한다. */
+function recordWatch_(s, video, ratio, now, decision) {
+  var vid = String(s.video_id || '');
+  if (watchedVideos_(s.participant_id).indexOf(vid) >= 0) return;
+  appendRows_('video_watches', [{
+    participant_id: s.participant_id,
+    video_id: vid,
+    video_title: String((video && video.title) || ''),
+    session_id: s.session_id,
+    completed_at: now,
+    coverage_ratio: round_(ratio, 4),
+    decision: decision
+  }]);
+}
+
+/**
+ * 8편(사용 중인 영상 전체)을 모두 시청했는지 확인하고, 추첨에 동의한 참가자는 raffle 탭에 한 번만 기록한다.
+ * withLock_ 안에서 호출한다.
+ */
+function raffleCheck_(participant, cfg, now) {
+  var enabled = getVideos_(false).map(function (v) { return v.video_id; });
+  var watched = watchedVideos_(participant.participant_id);
+  var done = watched.filter(function (id) { return enabled.indexOf(id) >= 0; });
+  var eligible = enabled.length > 0 && done.length >= enabled.length;
+  if (eligible && participant.raffle_consent_at && String(cfg.raffle_enabled).toUpperCase() !== 'FALSE' &&
+      !findRows_('raffle', 'participant_id', participant.participant_id).length) {
+    appendRows_('raffle', [{
+      participant_id: participant.participant_id,
+      member_type: participant.member_type,
+      name: participant.name,
+      affiliation: participant.affiliation,
+      member_no: participant.member_no,
+      phone: participant.phone,
+      videos_watched: done.length,
+      achieved_at: now,
+      raffle_consent_at: participant.raffle_consent_at
+    }]);
+  }
+  return { watched: watched, total: enabled.length, eligible: eligible };
 }
 
 function nextCompletionNo_(cfg, now) {
@@ -929,6 +1038,15 @@ function setup() {
   }
   cfgSheet.getRange(2, 2, Math.max(1, cfgSheet.getLastRow() - 1), 1).setNumberFormat('@');
   setConfigValue_('gas_version', GAS_VERSION);
+  // 1.3.0: 박람회용 기본 교육명을 상시 교육명으로 바꾼다(직접 고친 값은 그대로 둔다)
+  var nameRow = findRows_('config', 'key', 'event_name')[0];
+  if (nameRow && String(cfgSheet.getRange(nameRow, 2).getValue()) === '교육과정 박람회 GNU 생성형 AI 윤리교육') {
+    cfgSheet.getRange(nameRow, 2).setValue('GNU 생성형 AI 윤리교육');
+  }
+  [['raffle', 'member_no'], ['raffle', 'phone']].forEach(function (pair) {
+    var sh = ss.getSheetByName(pair[0]);
+    sh.getRange(2, colIndex_(pair[0], pair[1]), sh.getMaxRows() - 1, 1).setNumberFormat('@');
+  });
 
   // 영상 목록 기본값(비어 있을 때만)
   var vSheet = ss.getSheetByName('videos');
@@ -984,7 +1102,7 @@ function buildSummarySheets_(ss) {
   summary.getRange(8, 7).setValue('영상별 이수 건수').setFontWeight('bold');
   summary.getRange(9, 7).setFormula('=IFERROR(QUERY(completions!A:P,"select E, count(A) where N = \'이수\' group by E order by count(A) desc label E \'영상\', count(A) \'이수자 수\'",1),"데이터 없음")');
 
-  // 현장 스태프용 실시간 이수자 목록(최근 순, 성명 마스킹)
+  // 담당자용 실시간 이수자 목록(최근 순, 성명 마스킹)
   var live = ss.getSheetByName('live') || ss.insertSheet('live');
   live.clear();
   live.getRange(1, 1, 1, 7).setValues([['이수번호', '이수 일시', '구분', '성명', '소속', '시청 영상', '판정']])
@@ -1004,15 +1122,15 @@ function buildSummarySheets_(ss) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 스태프 수기 처리 (FR-9.2, FR-8.4)                                     */
+/* 담당자 수기 처리 (FR-9.2, FR-8.4)                                    */
 /* ------------------------------------------------------------------ */
 
-/** [시트 메뉴] 외부(YouTube) 재생 등으로 측정이 불가했던 참가자를 스태프 확인으로 이수 처리한다. */
+/** [시트 메뉴] 외부(YouTube) 재생 등으로 측정이 불가했던 참가자를 담당자 확인으로 이수 처리한다. */
 function manualCompleteUi() {
   var ui = SpreadsheetApp.getUi();
   var r1 = ui.prompt('수기 확인 이수 처리', '참가자의 교번(직번) 또는 학번을 입력하세요. (참가자 정보 등록이 먼저 되어 있어야 합니다)', ui.ButtonSet.OK_CANCEL);
   if (r1.getSelectedButton() !== ui.Button.OK) return;
-  var r2 = ui.prompt('수기 확인 이수 처리', '확인 메모 (예: 스태프 홍길동, 부스 B, YouTube 외부 시청 확인)', ui.ButtonSet.OK_CANCEL);
+  var r2 = ui.prompt('수기 확인 이수 처리', '확인 메모 (예: 담당자 홍길동, YouTube 외부 시청 확인)', ui.ButtonSet.OK_CANCEL);
   if (r2.getSelectedButton() !== ui.Button.OK) return;
   var r3 = ui.prompt('수기 확인 이수 처리', '시청한 영상 번호(1~8). 모르면 비워 두세요.', ui.ButtonSet.OK_CANCEL);
   if (r3.getSelectedButton() !== ui.Button.OK) return;
@@ -1079,12 +1197,12 @@ function manualComplete_(memberNo, memo, videoNo) {
   });
 }
 
-/** [시트 메뉴] "보류"로 판정된 이수 건을 스태프 확인 후 "이수"로 바꾼다. */
+/** [시트 메뉴] "보류"로 판정된 이수 건을 담당자 확인 후 "이수"로 바꾼다. */
 function approveHeldUi() {
   var ui = SpreadsheetApp.getUi();
   var r1 = ui.prompt('보류 건 이수 승인', '승인할 이수번호를 입력하세요. (예: FAIR26-20261112-0137)', ui.ButtonSet.OK_CANCEL);
   if (r1.getSelectedButton() !== ui.Button.OK) return;
-  var r2 = ui.prompt('보류 건 이수 승인', '확인 메모 (예: 스태프 홍길동, 화면 대조 확인)', ui.ButtonSet.OK_CANCEL);
+  var r2 = ui.prompt('보류 건 이수 승인', '확인 메모 (예: 담당자 홍길동, 화면 대조 확인)', ui.ButtonSet.OK_CANCEL);
   if (r2.getSelectedButton() !== ui.Button.OK) return;
   try {
     var c = approveHeld_(r1.getResponseText(), r2.getResponseText());
@@ -1108,7 +1226,7 @@ function approveHeld_(completionNo, memo) {
     c.manual_review = memo;
     writeRow_('completions', row, c);
     var sRow = findRows_('sessions', 'session_id', String(c.session_id))[0];
-    if (sRow) { var sx = readRow_('sessions', sRow); sx.flag = '스태프 승인: ' + memo; writeRow_('sessions', sRow, sx); }
+    if (sRow) { var sx = readRow_('sessions', sRow); sx.flag = '담당자 승인: ' + memo; writeRow_('sessions', sRow, sx); }
     return c;
   });
 }
@@ -1139,10 +1257,10 @@ function archiveWatchLogs() {
 /** 보관 기간 종료 시: 로그·세션 삭제, 참가자 성명 마스킹·연락처/UA 삭제. 되돌릴 수 없다. */
 function purgePersonalData() {
   var ui = SpreadsheetApp.getUi();
-  var ans = ui.alert('개인정보 파기', '시청 로그·세션을 삭제하고 참가자 성명을 마스킹, 연락처·기기정보를 삭제합니다. 되돌릴 수 없습니다. 진행할까요?', ui.ButtonSet.YES_NO);
+  var ans = ui.alert('개인정보 파기', '시청 로그·세션·추첨 대상(raffle)을 삭제하고 참가자 성명을 마스킹, 연락처·기기정보를 삭제합니다. 되돌릴 수 없습니다. 진행할까요?', ui.ButtonSet.YES_NO);
   if (ans !== ui.Button.YES) return;
   withLock_(function () {
-    ['watch_logs', 'sessions'].forEach(function (name) {
+    ['watch_logs', 'sessions', 'raffle'].forEach(function (name) {
       var sh = sheet_(name);
       var last = sh.getLastRow();
       if (last >= 2) sh.getRange(2, 1, last - 1, SHEETS[name].length).clearContent();

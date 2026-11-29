@@ -234,6 +234,15 @@
   var completeRetryTimer = null;
   var releaseLock = null;
 
+  /** 시트에 박람회용 교육명이 남아 있어도 상시 교육명으로 보여 준다 */
+  function eventName() {
+    var n = String((conf && conf.event_name) || '').replace(/^\s*교육과정\s*박람회\s*/, '').trim();
+    return n || 'GNU 생성형 AI 윤리교육';
+  }
+  function contactText() { return (conf && conf.contact) || 'AI융합원 담당자 임점섭 (240907@gnu.ac.kr, 055-772-4452)'; }
+  function raffleOn() { return !conf || conf.raffle_enabled !== false; }
+  function totalVideos() { return ((conf && conf.videos) || []).length || 8; }
+
   function passRatio() { return (conf && conf.pass_ratio) || 0.9; }
   function hbSec() { return (conf && conf.heartbeat_sec) || 30; }
   /** 현재 세션의 영상(서버가 register 응답으로 확정한 값) */
@@ -430,7 +439,7 @@
     persist();
     var btn = $('#btn-complete');
     btn.classList.add('loading');
-    btn.textContent = '이수 확인 중…';
+    btn.textContent = store.extra ? '시청 확인 중…' : '이수 확인 중…';
 
     api.post('complete', { session_id: store.session_id, events: (store.queue || []).slice(0, 300), state: currentState() })
       .then(function (r) {
@@ -440,7 +449,8 @@
           toast(r.message + ' 남은 시청 시간 약 ' + fmtMinSec(r.remaining_sec) + '.', 6000);
           return;
         }
-        finishWith(r.completion, r.result);
+        if (r.result === 'extra_passed') return finishExtra(r);
+        finishWith(r.completion, r.result, r);
       })
       .catch(function (err) {
         if (err.code === 'SUPERSEDED') { store.pending_complete = false; saveStore(); return onSuperseded(); }
@@ -458,17 +468,75 @@
       .then(function () {
         completing = false;
         btn.classList.remove('loading');
-        btn.textContent = '이수 완료';
+        btn.textContent = completeLabel();
       });
   }
 
-  function finishWith(completion, result) {
-    store = { completion: completion, completion_result: result };
+  /** 이수 후에도 추가 시청(8편 완주)을 위해 참가자 정보와 시청 완료 목록은 남겨 둔다 */
+  function doneStore(completion, result, r) {
+    var prevWatched = store.watched_videos || [];
+    return {
+      completion: completion,
+      completion_result: result,
+      reg: store.reg || null,
+      watched_videos: (r && r.watched_videos) || prevWatched,
+      raffle_consent: r && r.raffle_consent !== undefined ? !!r.raffle_consent : !!store.raffle_consent
+    };
+  }
+
+  function finishWith(completion, result, r) {
+    store = doneStore(completion, result, r);
     saveStore();
     teardownVideo();
     renderDone();
     location.hash = '';
     show('done');
+  }
+
+  function finishExtra(r) {
+    var title = r.video_title || ((currentVideo() || {}).title) || '';
+    store = doneStore(r.completion, store.completion_result || (r.completion.decision === '이수' ? 'passed' : 'held'), r);
+    saveStore();
+    teardownVideo();
+    renderDone();
+    location.hash = '';
+    show('done');
+    var n = (store.watched_videos || []).length, total = r.total_videos || totalVideos();
+    if (r.raffle_eligible) toast(total + '편을 모두 시청하셨습니다!' + (store.raffle_consent ? ' 추첨 대상에 등록되었습니다.' : ''), 6000);
+    else toast((title ? '「' + title + '」 ' : '') + '시청 완료. ' + n + ' / ' + total + '편', 5000);
+  }
+
+  /** 이수 후 나머지 영상을 추가로 시청한다(같은 참가자 정보로 새 세션 등록) */
+  function startExtra(v) {
+    if (!store.reg) { store.pick = v.video_id; saveStore(); show('register'); toast('이 기기에 참가자 정보가 없습니다. 처음 등록한 정보를 다시 입력해 주세요.', 6000); return; }
+    var ask = store.raffle_consent || !raffleOn() ? Promise.resolve(!!store.raffle_consent) : modal({
+      title: '8편 완주 경품 추첨 참여',
+      body: '8편을 모두 시청하면 추첨을 통해 소정의 선물을 드립니다. 추첨과 당첨 안내를 위해 성명·소속·교번(학번)·연락처와 영상별 시청 완료 기록을 이용하는 데 동의하시나요? 동의하지 않아도 시청은 계속할 수 있습니다.',
+      ok: '동의하고 시청', cancel: '동의 없이 시청'
+    });
+    return ask.then(function (consent) {
+      return api.post('register', Object.assign({}, store.reg, {
+        consent: true, raffle_consent: !!consent, extra: true, user_agent: navigator.userAgent, video_id: v.video_id
+      }));
+    }).then(function (r) {
+      if (r.already_completed) { finishWith(r.completion, r.completion.decision === '이수' ? 'passed' : 'held', r); return; }
+      var keep = { completion: store.completion, completion_result: store.completion_result, reg: store.reg };
+      store = Object.assign(keep, {
+        extra: true,
+        watched_videos: r.watched_videos || store.watched_videos || [],
+        raffle_consent: !!r.raffle_consent,
+        participant: r.participant,
+        video: r.video || v,
+        pick: (r.video || v).video_id,
+        session_id: r.session_id,
+        seq: 1, queue: [], watched: 0, ranges: [], position: 0
+      });
+      mergeProgress(r.progress);
+      store.position = Number(r.progress && r.progress.last_position_sec) || 0;
+      saveStore();
+      if (r.resumed) toast('이전 시청 기록을 이어서 진행합니다.', 4000);
+      goVideo();
+    }).catch(function (err) { toast(err.message, 6000); });
   }
 
   /* ================================================================ */
@@ -514,9 +582,11 @@
   function reRegister() {
     if (!store.reg) { resetToLanding(); return; }
     var vid = currentVideo();
-    api.post('register', Object.assign({}, store.reg, { consent: true, user_agent: navigator.userAgent, video_id: vid ? vid.video_id : '' }))
+    api.post('register', Object.assign({}, store.reg, {
+      consent: true, raffle_consent: !!store.raffle_consent, extra: !!store.extra, user_agent: navigator.userAgent, video_id: vid ? vid.video_id : ''
+    }))
       .then(function (r) {
-        if (r.already_completed) return finishWith(r.completion, r.completion.decision === '이수' ? 'passed' : 'held');
+        if (r.already_completed) return finishWith(r.completion, r.completion.decision === '이수' ? 'passed' : 'held', r);
         store.session_id = r.session_id;
         store.video = r.video || store.video;
         store.seq = 1;
@@ -659,8 +729,11 @@
     renderProgress();
   }
 
+  function completeLabel() { return store.extra ? '시청 완료' : '이수 완료'; }
+
   function goVideo() {
     show('video');
+    $('#btn-complete').textContent = completeLabel();
     var vid = currentVideo();
     $('#video-title').textContent = vid ? '원칙 ' + vid.principle_no + '. ' + vid.title : '';
     $('#link-youtube').href = youtubeUrl(vid && vid.video_id);
@@ -749,8 +822,8 @@
     btn.classList.toggle('btn-pulse', eligible && !completing);
     if (eligible && !T.eligible) {
       T.eligible = true;
-      announce('이수 기준을 충족했습니다. 이수 완료 버튼을 눌러 주세요.');
-      setNotice('이수 기준을 충족했습니다. 아래 "이수 완료"를 눌러 주세요. 영상을 끝까지 보면 자동으로 처리됩니다.');
+      announce('기준을 충족했습니다. ' + completeLabel() + ' 버튼을 눌러 주세요.');
+      setNotice('기준을 충족했습니다. 아래 "' + completeLabel() + '"를 눌러 주세요. 영상을 끝까지 보면 자동으로 처리됩니다.');
     }
     var m = Math.floor(ratio * 4);
     if (m > T.milestone && m < 4) { T.milestone = m; announce('진행률 ' + m * 25 + '퍼센트'); }
@@ -793,7 +866,7 @@
     var held = store.completion_result === 'held' || c.decision === '보류';
     $('#done-card').classList.toggle('held', held);
     $('#done-badge').textContent = held ? '확인 대기' : '이수 완료';
-    $('#done-title').textContent = (conf && conf.event_name) || 'GNU 생성형 AI 윤리교육';
+    $('#done-title').textContent = eventName();
     $('#done-no').textContent = c.completion_no || '-';
     $('#done-at').textContent = c.completed_at || '-';
     var dv = videoById(c.video_id);
@@ -802,14 +875,61 @@
     $('#done-name').textContent = c.masked_name || '-';
     $('#done-aff').textContent = [c.member_type, c.affiliation].filter(Boolean).join(' · ') || '-';
     $('#done-msg').textContent = held
-      ? '시청 기록 확인이 필요합니다. 부스 스태프에게 이 화면을 보여 주세요.'
-      : '이 화면을 캡처해 보관하고, 필요하면 부스 스태프에게 보여 주세요.';
+      ? '시청 기록 확인이 필요합니다. ' + contactText() + '에게 문의해 주세요.'
+      : '이 화면을 캡처해 보관해 주세요. 이수 여부는 언제든 조회할 수 있습니다.';
+    renderRaffle();
+  }
+
+  /** 8편 완주 진행 상황 */
+  function renderRaffle() {
+    var card = $('#raffle-card');
+    if (!raffleOn()) { card.hidden = true; return; }
+    card.hidden = false;
+    var list = (conf && conf.videos) || [];
+    var watched = store.watched_videos || [];
+    var total = list.length || totalVideos();
+    var n = list.length ? list.filter(function (v) { return watched.indexOf(v.video_id) >= 0; }).length : watched.length;
+    var all = n >= total;
+    $('#raffle-count').textContent = n + ' / ' + total + '편';
+    $('#raffle-fill').style.width = Math.round(n / total * 100) + '%';
+    $('#raffle-bar').setAttribute('aria-valuenow', String(Math.round(n / total * 100)));
+    $('#raffle-dots').innerHTML = list.map(function (v) {
+      var done = watched.indexOf(v.video_id) >= 0;
+      return '<li class="' + (done ? 'done' : '') + '" title="' + esc(v.title) + '"><span>' + esc(v.principle_no || v.video_no) + '</span>' +
+        '<span class="sr-only">' + esc(v.title) + (done ? ' 시청 완료' : ' 미시청') + '</span></li>';
+    }).join('');
+    var msg = $('#raffle-msg');
+    $('#btn-more').hidden = all;
+    $('#btn-raffle-consent').hidden = !(all && !store.raffle_consent);
+    if (all && store.raffle_consent) {
+      msg.innerHTML = '<b>' + total + '편을 모두 시청하셨습니다!</b> 추첨 대상에 등록되었습니다. 추첨 기간·인원·선물·당첨 안내 방법은 차후 안내합니다.';
+    } else if (all) {
+      msg.innerHTML = '<b>' + total + '편을 모두 시청하셨습니다!</b> 추첨에 참여하려면 개인정보 이용에 동의해 주세요.';
+    } else {
+      msg.innerHTML = '<b>' + (total - n) + '편</b> 남았습니다. ' + total + '편을 모두 시청하시면 추첨을 통해 소정의 선물을 드립니다.';
+    }
+  }
+
+  function giveRaffleConsent() {
+    if (!store.reg || !conf || !conf.videos || !conf.videos.length) { toast('처음 등록한 참가자 정보로 다시 등록한 뒤 동의해 주세요.', 6000); return; }
+    api.post('register', Object.assign({}, store.reg, {
+      consent: true, raffle_consent: true, user_agent: navigator.userAgent, video_id: conf.videos[0].video_id
+    })).then(function (r) {
+      store.raffle_consent = !!r.raffle_consent;
+      if (r.watched_videos) store.watched_videos = r.watched_videos;
+      saveStore();
+      renderRaffle();
+      if (store.raffle_consent) toast('동의가 저장되었습니다. 추첨 대상에 등록되었습니다.', 5000);
+    }).catch(function (err) { toast(err.message, 6000); });
   }
 
   function applyConfig() {
     conf.videos = (conf.videos || []).slice().sort(function (a, b) { return (a.video_no || 0) - (b.video_no || 0); });
-    if (conf.event_name) { $('#event-name').textContent = conf.event_name; document.title = conf.event_name; }
+    $('#event-name').textContent = eventName();
+    document.title = eventName();
     if (conf.organizer) $('#organizer').textContent = conf.organizer;
+    $all('.js-contact').forEach(function (el) { el.textContent = contactText(); });
+    $all('.js-raffle').forEach(function (el) { el.hidden = !raffleOn(); });
     var durs = conf.videos.map(function (v) { return Number(v.duration_sec) || 0; }).filter(Boolean);
     if (durs.length) {
       var mn = Math.min.apply(null, durs), mx = Math.max.apply(null, durs);
@@ -829,14 +949,24 @@
 
   function renderVideoList() {
     var list = (conf && conf.videos) || [];
+    var extra = !!store.completion;
+    var watched = extra ? (store.watched_videos || []) : [];
     var picked = store.pick || '';
+    if (extra && watched.indexOf(picked) >= 0) picked = '';
+    $('#select-title').textContent = extra ? '다음에 시청할 영상 선택' : '시청할 영상 선택';
+    $('#select-desc').innerHTML = extra
+      ? '아직 보지 않은 영상 중 <b>1편</b>을 선택해 주세요. 영상을 끝까지 보면 시청 완료로 기록되고, 8편을 모두 보면 추첨 대상이 됩니다.'
+      : '8대 핵심원칙 중 <b>1편</b>을 선택해 주세요. 선택한 영상을 ' + Math.round(passRatio() * 100) + '% 이상 시청하면 이수됩니다.';
+    $('#btn-select').textContent = extra ? '다음: 영상 시청' : '다음: 참가자 정보';
+    $('#btn-select-back').textContent = extra ? '이전: 이수 화면' : '이전';
     $('#video-list').innerHTML = list.map(function (v) {
-      return '<label><input type="radio" name="video_id" value="' + esc(v.video_id) + '"' + (v.video_id === picked ? ' checked' : '') + '>' +
-        '<span class="video-card"><span class="no" aria-hidden="true">' + esc(v.principle_no || v.video_no) + '</span>' +
+      var done = watched.indexOf(v.video_id) >= 0;
+      return '<label><input type="radio" name="video_id" value="' + esc(v.video_id) + '"' + (v.video_id === picked ? ' checked' : '') + (done ? ' disabled' : '') + '>' +
+        '<span class="video-card' + (done ? ' is-done' : '') + '"><span class="no" aria-hidden="true">' + esc(v.principle_no || v.video_no) + '</span>' +
         '<span class="title">' + esc(v.title) + '</span>' +
-        '<span class="dur">' + (v.duration_sec ? esc(fmtMinSec(v.duration_sec)) : '') + '</span></span></label>';
+        '<span class="dur">' + (done ? '시청 완료' : (v.duration_sec ? esc(fmtMinSec(v.duration_sec)) : '')) + '</span></span></label>';
     }).join('');
-    if (!list.length) $('#video-list').innerHTML = '<p class="muted">등록된 교육 영상이 없습니다. 스태프에게 문의해 주세요.</p>';
+    if (!list.length) $('#video-list').innerHTML = '<p class="muted">등록된 교육 영상이 없습니다. ' + esc(contactText()) + '에게 문의해 주세요.</p>';
   }
 
   function onSelectSubmit(ev) {
@@ -848,6 +978,7 @@
     if (!v) { setFieldError('video_id', '선택할 수 없는 영상입니다. 새로고침 후 다시 시도해 주세요.'); return; }
     store.pick = v.video_id;
     saveStore();
+    if (store.completion && store.reg) { startExtra(v); return; }
     $('#picked-video').textContent = '선택한 영상: 원칙 ' + v.principle_no + '. ' + v.title + (v.duration_sec ? ' (' + fmtMinSec(v.duration_sec) + ')' : '');
     show('register');
   }
@@ -895,7 +1026,8 @@
       affiliation: f.affiliation.value.trim(),
       member_no: f.member_no.value.replace(/\s+/g, ''),
       phone: f.phone.value.trim(),
-      consent: f.consent.checked
+      consent: f.consent.checked,
+      raffle_consent: !!(f.raffle_consent && f.raffle_consent.checked)
     };
     ['member_type', 'name', 'affiliation', 'member_no', 'phone', 'consent'].forEach(function (k) { setFieldError(k, ''); });
     var errors = validateRegister(data);
@@ -913,16 +1045,30 @@
     btn.textContent = '확인 중…';
     api.post('register', Object.assign({}, data, { user_agent: navigator.userAgent, video_id: picked.video_id }))
       .then(function (r) {
+        var reg = { member_type: data.member_type, name: data.name, affiliation: data.affiliation, member_no: data.member_no, phone: data.phone };
         if (r.already_completed) {
-          store = { completion: r.completion, completion_result: r.completion.decision === '이수' ? 'passed' : 'held' };
+          store = {
+            completion: r.completion, completion_result: r.completion.decision === '이수' ? 'passed' : 'held',
+            reg: reg, watched_videos: r.watched_videos || [], raffle_consent: !!r.raffle_consent
+          };
           saveStore();
+          f.reset();
+          updateMemberNoLabel();
+          // 아직 보지 않은 영상을 골랐다면 바로 추가 시청으로 이어 간다
+          if (raffleOn() && (store.watched_videos || []).indexOf(picked.video_id) < 0) {
+            toast('이미 이수하셨습니다. 선택한 영상은 8편 완주 기록으로 이어서 시청합니다.', 5000);
+            startExtra(picked);
+            return;
+          }
           renderDone();
           show('done');
           toast('이미 이수하셨습니다. 기존 이수 정보를 보여 드립니다.', 5000);
           return;
         }
         store = {
-          reg: { member_type: data.member_type, name: data.name, affiliation: data.affiliation, member_no: data.member_no, phone: data.phone },
+          reg: reg,
+          watched_videos: r.watched_videos || [],
+          raffle_consent: !!r.raffle_consent,
           participant: r.participant,
           video: r.video || picked,
           pick: (r.video || picked).video_id,
@@ -985,8 +1131,9 @@
           box.innerHTML = '<p><b>' + (held ? '확인 대기 중입니다' : '이수 완료') + '</b></p>' +
             '<p>' + esc(c.masked_name) + ' · ' + esc(c.member_type) + ' · ' + esc(c.affiliation) + '<br>' +
             '이수번호 <b>' + esc(c.completion_no) + '</b><br>이수 일시 ' + esc(c.completed_at) +
-            (c.video_title ? '<br>시청 영상 ' + esc(c.video_title) : '') + '</p>' +
-            (held ? '<p class="muted">시청 기록 확인이 필요합니다. 부스 스태프에게 문의해 주세요.</p>' : '');
+            (c.video_title ? '<br>시청 영상 ' + esc(c.video_title) : '') +
+            (raffleOn() && r.watched_videos ? '<br>8편 완주 진행 <b>' + r.watched_videos.length + ' / ' + (r.total_videos || totalVideos()) + '편</b>' : '') + '</p>' +
+            (held ? '<p class="muted">시청 기록 확인이 필요합니다. ' + esc(contactText()) + '에게 문의해 주세요.</p>' : '');
         } else {
           box.className = 'card result-warn';
           box.innerHTML = '<p><b>아직 이수하지 않았습니다.</b></p><p>현재 진행률 ' + Math.floor((r.coverage_ratio || 0) * 100) +
@@ -1081,6 +1228,7 @@
     if (hash === 'lookup') return show('lookup');
     if (hash === 'admin') { renderAdmin(); return show('admin'); }
     if ($('#view-video').hidden === false && store.session_id && !T.dormant) return; // 시청 중에는 유지
+    if (store.completion && store.extra && store.session_id) return goVideo(); // 이수 후 추가 시청 이어 하기
     if (store.completion) { renderDone(); return show('done'); }
     if (conf.period_status === 'before' || conf.period_status === 'closed') {
       var s = conf.event_start ? new Date(conf.event_start).toLocaleString('ko-KR') : '';
@@ -1105,7 +1253,17 @@
     });
     $('#btn-resume').addEventListener('click', goVideo);
     $('#form-select').addEventListener('submit', onSelectSubmit);
-    $all('[data-go=landing]').forEach(function (b) { b.addEventListener('click', function () { show('landing'); }); });
+    $all('[data-go=landing]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (store.completion) { renderDone(); show('done'); } else show('landing');
+      });
+    });
+    $('#btn-more').addEventListener('click', function () {
+      if (conf.period_status === 'after' || conf.period_status === 'closed') { toast('교육 기간이 종료되어 새로 시청할 수 없습니다.'); return; }
+      renderVideoList();
+      show('select');
+    });
+    $('#btn-raffle-consent').addEventListener('click', giveRaffleConsent);
     $all('[data-go=select]').forEach(function (b) { b.addEventListener('click', function () { renderVideoList(); show('select'); }); });
     $all('[data-action=reload]').forEach(function (b) { b.addEventListener('click', function () { location.reload(); }); });
     $all('input[name=member_type]').forEach(function (r) { r.addEventListener('change', updateMemberNoLabel); });
